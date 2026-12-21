@@ -10,6 +10,9 @@
 #   MODE         check = nur anzeigen, update = neue Versionen herunterladen
 #   ALLOW_BETA   true = auch Beta/Alpha-Versionen als Update zählen (Standard: false)
 #   BACKUP_DIR   Ziel für alte Jars bei MODE=update (Standard: /backup)
+#   EXCLUDE      Mods, die nicht aktualisiert werden sollen, mit Komma getrennt.
+#                Erlaubt: Modrinth-Slug (vanilla-permissions), Projekt-ID
+#                oder Dateinamen-Muster (vanilla-permissions-*.jar)
 
 set -euo pipefail
 
@@ -18,6 +21,7 @@ LOADER="${LOADER:-fabric}"
 MODE="${MODE:-check}"
 ALLOW_BETA="${ALLOW_BETA:-false}"
 BACKUP_DIR="${BACKUP_DIR:-/backup}"
+EXCLUDE="${EXCLUDE:-}"
 API="https://api.modrinth.com/v2"
 UA="mod-checker/1.0 (SMP server maintenance)"
 
@@ -72,15 +76,34 @@ LATEST=$(api_post "version_files/update" \
 PROJECT_IDS=$(jq -c '[.[].project_id] | unique' <<<"$CURRENT")
 if [ "$PROJECT_IDS" != "[]" ]; then
   PROJECTS=$(api_get "projects" --data-urlencode "ids=$PROJECT_IDS" \
-    | jq 'map({(.id): .title}) | add')
+    | jq 'map({(.id): {title: .title, slug: .slug}}) | add')
 else
   PROJECTS='{}'
 fi
 
+# EXCLUDE-Liste aufbereiten (Leerzeichen entfernen, leere Einträge weglassen)
+EXCLUDES=()
+IFS=',' read -ra _ex <<<"$EXCLUDE"
+for e in "${_ex[@]}"; do
+  e="${e//[[:space:]]/}"
+  [ -n "$e" ] && EXCLUDES+=("$e")
+done
+
+is_excluded() {  # $1 = Dateiname, $2 = Slug, $3 = Projekt-ID
+  local e
+  for e in "${EXCLUDES[@]+"${EXCLUDES[@]}"}"; do
+    [ "${e,,}" = "${2,,}" ] && return 0
+    [ "$e" = "$3" ] && return 0
+    # shellcheck disable=SC2053  # Absicht: $e als Glob-Muster
+    [[ "$1" == $e ]] && return 0
+  done
+  return 1
+}
+
 # --- 5. Auswerten ------------------------------------------------------------
-n_ok=0; n_upd=0; n_beta=0; n_nocompat=0; n_unknown=0
+n_ok=0; n_upd=0; n_beta=0; n_nocompat=0; n_unknown=0; n_excl=0
 UPDATES=()   # "hash|latest_version_json" für den Update-Modus
-REPORT_OK=(); REPORT_UPD=(); REPORT_BETA=(); REPORT_NOCOMPAT=(); REPORT_UNKNOWN=()
+REPORT_OK=(); REPORT_UPD=(); REPORT_BETA=(); REPORT_NOCOMPAT=(); REPORT_UNKNOWN=(); REPORT_EXCL=()
 
 for h in "${!FILE_BY_HASH[@]}"; do
   file="${FILE_BY_HASH[$h]}"
@@ -89,6 +112,9 @@ for h in "${!FILE_BY_HASH[@]}"; do
 
   # Nicht auf Modrinth: Name/Version aus fabric.mod.json lesen
   if [ -z "$cur" ]; then
+    if is_excluded "$fname" "" ""; then
+      REPORT_EXCL+=("$fname"); n_excl=$((n_excl+1)); continue
+    fi
     meta=$(unzip -p "$file" fabric.mod.json 2>/dev/null \
       | jq -r '"\(.name // .id) \(.version)"' 2>/dev/null || true)
     REPORT_UNKNOWN+=("$fname${meta:+  ($meta)}")
@@ -97,9 +123,17 @@ for h in "${!FILE_BY_HASH[@]}"; do
   fi
 
   pid=$(jq -r '.project_id' <<<"$cur")
-  name=$(jq -r --arg p "$pid" '.[$p] // $p' <<<"$PROJECTS")
+  name=$(jq -r --arg p "$pid" '.[$p].title // $p' <<<"$PROJECTS")
+  slug=$(jq -r --arg p "$pid" '.[$p].slug // ""' <<<"$PROJECTS")
   cur_id=$(jq -r '.id' <<<"$cur")
   cur_ver=$(jq -r '.version_number' <<<"$cur")
+
+  if is_excluded "$fname" "$slug" "$pid"; then
+    REPORT_EXCL+=("$name  $cur_ver")
+    n_excl=$((n_excl+1))
+    continue
+  fi
+
   latest=$(jq -c --arg h "$h" '.[$h] // empty' <<<"$LATEST")
 
   if [ -z "$latest" ]; then
@@ -137,7 +171,8 @@ print_section "Update verfügbar ($n_upd)"                     "${REPORT_UPD[@]+
 print_section "Nur Beta/Alpha neuer ($n_beta)"                "${REPORT_BETA[@]+"${REPORT_BETA[@]}"}"
 print_section "Keine Version für $MC_VERSION ($n_nocompat)"   "${REPORT_NOCOMPAT[@]+"${REPORT_NOCOMPAT[@]}"}"
 print_section "Nicht auf Modrinth gefunden ($n_unknown)"      "${REPORT_UNKNOWN[@]+"${REPORT_UNKNOWN[@]}"}"
-print_section "Aktuell ($n_ok)"                               "${REPORT_OK[@]+"${REPORT_OK[@]}"}"
+print_section "Ausgeschlossen per EXCLUDE ($n_excl)"         "${REPORT_EXCL[@]+"${REPORT_EXCL[@]}"}"
+print_section "Aktuell ($n_ok)"                              "${REPORT_OK[@]+"${REPORT_OK[@]}"}"
 
 # --- 6. Optional: Updates herunterladen --------------------------------------
 if [ "$MODE" != "update" ] || [ ${#UPDATES[@]} -eq 0 ]; then

@@ -44,6 +44,16 @@ Ohne Docker läuft das Skript direkt mit `bash`, `curl`, `jq` und `unzip`:
 | `MODE` | `check` | `check` = nur anzeigen, `update` = neue Versionen herunterladen |
 | `ALLOW_BETA` | `false` | `true` = Beta- und Alpha-Versionen zählen als Update |
 | `BACKUP_DIR` | `/backup` | Ziel für die alten Jars bei `MODE=update` |
+| `EXCLUDE` | leer | Mods, die nie aktualisiert werden, mit Komma getrennt: Modrinth-Slug, Projekt-ID oder Dateinamen-Muster |
+
+Beispiel: Vanilla Permissions auf der aktuellen Version festhalten:
+
+```bash
+docker run --rm -e MODE=update -e EXCLUDE=vanilla-permissions \
+  -v /pfad/zum/server/mods:/mods -v /pfad/zum/backup:/backup mod-checker
+```
+
+Ausgeschlossene Mods erscheinen in der Ausgabe unter „Ausgeschlossen per EXCLUDE“.
 
 ## Beispielausgabe
 
